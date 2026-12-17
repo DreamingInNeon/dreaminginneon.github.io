@@ -65,11 +65,18 @@
         </button>
       </div>
 
-      <button class="btn btn--ghost" id="newMapBtn" type="button">
+      <button class="btn btn--ghost export-btn" id="exportBtn" type="button" title="Save the map as a PNG image" aria-label="Export image">
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 3.5v9m0 0 3.2-3.2M10 12.5 6.8 9.3M4 15.5h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="btn-label">Export image</span>
+      </button>
+
+      <button class="btn btn--ghost new-map-btn" id="newMapBtn" type="button" title="Start a new map" aria-label="New map">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
-        New map
+        <span class="btn-label">New map</span>
       </button>
     </div>
   </header>

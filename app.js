@@ -9,6 +9,7 @@
   const MIN_ZOOM = 0.3;
   const MAX_ZOOM = 2.2;
   const MAX_TEXT = 64;
+  const NODE_TYPE_NAMES = { root: 'Central topic', branch: 'Main branch', topic: 'Topic' };
 
   const $ = (id) => document.getElementById(id);
   const stage = $('stage');
@@ -24,11 +25,13 @@
   const saveText = $('saveText');
   const newMapBtn = $('newMapBtn');
   const newMapDialog = $('newMapDialog');
+  const exportBtn = $('exportBtn');
   const liveRegion = $('liveRegion');
   const undoBtn = $('undoBtn');
   const redoBtn = $('redoBtn');
   const themeToggle = $('themeToggle');
   const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const FONT_STACK = getComputedStyle(document.body).fontFamily;
 
   let state = { nodes: [], seq: 0 };
   const nodeEls = new Map();
@@ -172,24 +175,20 @@
 
   // ---------- Node elements ----------
 
-  function nodeKind(n) {
-    if (n.parentId === null) return 'Central topic';
+  function nodeType(n) {
+    if (n.parentId === null) return 'root';
     const parent = getNode(n.parentId);
-    return parent && parent.parentId === null ? 'Main branch' : 'Topic';
+    return parent && parent.parentId === null ? 'branch' : 'topic';
   }
 
   function updateAria(el, n) {
-    el.setAttribute('aria-label', `${nodeKind(n)}: ${n.text}`);
+    el.setAttribute('aria-label', `${NODE_TYPE_NAMES[nodeType(n)]}: ${n.text}`);
   }
 
   function createNodeEl(n) {
     const el = document.createElement('div');
-    if (n.parentId === null) {
-      el.className = 'node node--root';
-    } else {
-      const parent = getNode(n.parentId);
-      el.className = parent && parent.parentId === null ? 'node is-branch' : 'node is-topic';
-    }
+    const type = nodeType(n);
+    el.className = `node ${type === 'root' ? 'node--root' : `is-${type}`}`;
     el.dataset.id = n.id;
     el.setAttribute('role', 'button');
     el.tabIndex = 0;
@@ -243,53 +242,57 @@
 
   const round = (value) => Math.round(value * 10) / 10;
 
+  // Control points for the curve from a parent topic to a child topic.
+  function edgeCurve(parent, child) {
+    const ps = getSize(parent.id);
+    const cs = getSize(child.id);
+    const dx = child.x - parent.x;
+    const dy = child.y - parent.y;
+    let sx;
+    let sy;
+    let ex;
+    let ey;
+    let c1x;
+    let c1y;
+    let c2x;
+    let c2y;
+
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const dir = dx >= 0 ? 1 : -1;
+      sx = parent.x + dir * ps.w / 2;
+      sy = parent.y;
+      ex = child.x - dir * cs.w / 2;
+      ey = child.y;
+      const bend = Math.max(34, Math.abs(ex - sx) * 0.55);
+      c1x = sx + dir * bend;
+      c1y = sy;
+      c2x = ex - dir * bend;
+      c2y = ey;
+    } else {
+      const dir = dy >= 0 ? 1 : -1;
+      sx = parent.x;
+      sy = parent.y + dir * ps.h / 2;
+      ex = child.x;
+      ey = child.y - dir * cs.h / 2;
+      const bend = Math.max(30, Math.abs(ey - sy) * 0.55);
+      c1x = sx;
+      c1y = sy + dir * bend;
+      c2x = ex;
+      c2y = ey - dir * bend;
+    }
+
+    return [sx, sy, c1x, c1y, c2x, c2y, ex, ey].map(round);
+  }
+
   function drawEdges() {
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
     const parts = [];
 
     for (const n of state.nodes) {
-      if (!n.parentId) continue;
-      const parent = byId.get(n.parentId);
+      const parent = n.parentId ? byId.get(n.parentId) : null;
       if (!parent) continue;
-
-      const ps = getSize(parent.id);
-      const cs = getSize(n.id);
-      const dx = n.x - parent.x;
-      const dy = n.y - parent.y;
-      let sx;
-      let sy;
-      let ex;
-      let ey;
-      let c1x;
-      let c1y;
-      let c2x;
-      let c2y;
-
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        const dir = dx >= 0 ? 1 : -1;
-        sx = parent.x + dir * ps.w / 2;
-        sy = parent.y;
-        ex = n.x - dir * cs.w / 2;
-        ey = n.y;
-        const bend = Math.max(34, Math.abs(ex - sx) * 0.55);
-        c1x = sx + dir * bend;
-        c1y = sy;
-        c2x = ex - dir * bend;
-        c2y = ey;
-      } else {
-        const dir = dy >= 0 ? 1 : -1;
-        sx = parent.x;
-        sy = parent.y + dir * ps.h / 2;
-        ex = n.x;
-        ey = n.y - dir * cs.h / 2;
-        const bend = Math.max(30, Math.abs(ey - sy) * 0.55);
-        c1x = sx;
-        c1y = sy + dir * bend;
-        c2x = ex;
-        c2y = ey - dir * bend;
-      }
-
-      const d = `M ${round(sx)} ${round(sy)} C ${round(c1x)} ${round(c1y)} ${round(c2x)} ${round(c2y)} ${round(ex)} ${round(ey)}`;
+      const p = edgeCurve(parent, n);
+      const d = `M ${p[0]} ${p[1]} C ${p[2]} ${p[3]} ${p[4]} ${p[5]} ${p[6]} ${p[7]}`;
       parts.push(`<path d="${d}" stroke="${n.color}"/>`);
     }
 
@@ -311,7 +314,7 @@
     redoBtn.disabled = redoStack.length === 0;
   }
 
-  function commitHistory(snapshot) {
+  function pushHistory(snapshot = captureSnapshot()) {
     undoStack.push(snapshot);
     if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
     redoStack.length = 0;
@@ -319,47 +322,36 @@
     updateHistoryButtons();
   }
 
-  function pushHistory() {
-    commitHistory(captureSnapshot());
-  }
-
   function applySnapshot(snapshot) {
     state = {
       nodes: snapshot.nodes.map((n) => ({ ...n })),
       seq: snapshot.seq
     };
-    selectedId = snapshot.selectedId && getNode(snapshot.selectedId) ? snapshot.selectedId : (rootNode() ? rootNode().id : null);
-    editingId = null;
-    drag = null;
+    const root = rootNode();
+    selectedId = snapshot.selectedId && getNode(snapshot.selectedId) ? snapshot.selectedId : (root ? root.id : null);
+    coalesceRenameId = null;
     renderAll();
     if (selectedId) ensureVisible(selectedId);
     save();
+    updateHistoryButtons();
     const el = nodeEls.get(selectedId);
     if (el) el.focus({ preventScroll: true });
   }
 
   function undo() {
-    if (!undoStack.length) return;
     if (editingId) finishEditing(true);
     if (!undoStack.length) return;
-    const previous = undoStack.pop();
     redoStack.push(captureSnapshot());
-    coalesceRenameId = null;
-    applySnapshot(previous);
-    updateHistoryButtons();
+    applySnapshot(undoStack.pop());
     announce('Undid the last change.');
   }
 
   function redo() {
-    if (!redoStack.length) return;
     if (editingId) finishEditing(true);
     if (!redoStack.length) return;
-    const next = redoStack.pop();
     undoStack.push(captureSnapshot());
     if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
-    coalesceRenameId = null;
-    applySnapshot(next);
-    updateHistoryButtons();
+    applySnapshot(redoStack.pop());
     announce('Redid the change.');
   }
 
@@ -374,12 +366,11 @@
     if (themeMeta) themeMeta.setAttribute('content', dark ? '#13161d' : '#f6f2ea');
     themeToggle.setAttribute('aria-pressed', String(dark));
     themeToggle.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
-    if (persist) {
-      try {
-        localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
-      } catch (err) {
-        /* The theme still changes for this visit when storage is unavailable. */
-      }
+    if (!persist) return;
+    try {
+      localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
+    } catch (err) {
+      /* The theme still changes for this visit when storage is unavailable. */
     }
   }
 
@@ -553,8 +544,7 @@
       toolbar.hidden = true;
       return;
     }
-    const n = getNode(selectedId);
-    const isRoot = n.parentId === null;
+    const isRoot = getNode(selectedId).parentId === null;
     toolbar.hidden = false;
     toolSibling.hidden = isRoot;
     toolSep.hidden = isRoot;
@@ -667,7 +657,7 @@
     el.classList.remove('is-dragging');
     try { el.releasePointerCapture(event.pointerId); } catch (err) { /* ignore */ }
     if (moved) {
-      commitHistory(before);
+      pushHistory(before);
       save();
       if (!toolbar.hidden) positionToolbar();
     }
@@ -853,7 +843,6 @@
     coalesceRenameId = node.id;
     selectedId = node.id;
     renderAll();
-    applySelected();
     ensureVisible(node.id);
     startEditing(node.id);
     save();
@@ -919,6 +908,179 @@
     if (newMapDialog.returnValue === 'create') startNewMap();
   });
 
+  // ---------- Export image ----------
+
+  function mixColor(hexA, hexB, ratio) {
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const channel = (shift) => Math.round(((a >> shift) & 255) * ratio + ((b >> shift) & 255) * (1 - ratio));
+    return `rgb(${channel(16)}, ${channel(8)}, ${channel(0)})`;
+  }
+
+  function wrapLines(ctx, text, maxWidth) {
+    const lines = [];
+    let line = '';
+    for (const word of text.split(/\s+/)) {
+      const joined = line ? `${line} ${word}` : word;
+      if (ctx.measureText(joined).width <= maxWidth) {
+        line = joined;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = '';
+      let rest = word;
+      while (rest) {
+        let cut = rest.length;
+        while (cut > 1 && ctx.measureText(rest.slice(0, cut)).width > maxWidth) cut -= 1;
+        if (cut === rest.length) {
+          line = rest;
+          rest = '';
+        } else {
+          lines.push(rest.slice(0, cut));
+          rest = rest.slice(cut);
+        }
+      }
+    }
+    if (line) lines.push(line);
+    return lines.length ? lines : [''];
+  }
+
+  function drawNodeImage(ctx, n, dark) {
+    const s = getSize(n.id);
+    const left = n.x - s.w / 2;
+    const top = n.y - s.h / 2;
+    const type = nodeType(n);
+    const spec = type === 'root'
+      ? { weight: 700, size: 20, lineHeight: 1.25, radius: 20, padLeft: 28, padRight: 28, text: dark ? '#1f2633' : '#ffffff' }
+      : type === 'branch'
+        ? { weight: 650, size: 15.5, lineHeight: 1.3, radius: 14, padLeft: 19, padRight: 19, text: '#ffffff' }
+        : { weight: 600, size: 14, lineHeight: 1.35, radius: 12, padLeft: 30.5, padRight: 16.5, text: dark ? '#e9ecf3' : '#293142' };
+
+    ctx.save();
+    ctx.shadowColor = dark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(31, 38, 51, 0.28)';
+    ctx.shadowBlur = type === 'root' ? 26 : 16;
+    ctx.shadowOffsetY = type === 'root' ? 12 : 7;
+    ctx.beginPath();
+    ctx.roundRect(left, top, s.w, s.h, spec.radius);
+    if (type === 'root') {
+      const gradient = ctx.createLinearGradient(left, top, left + s.w, top + s.h);
+      gradient.addColorStop(0, dark ? '#fffbf2' : '#2a3346');
+      gradient.addColorStop(1, dark ? '#e8e1d4' : '#1a202c');
+      ctx.fillStyle = gradient;
+      ctx.fill();
+    } else if (type === 'branch') {
+      ctx.fillStyle = n.color;
+      ctx.fill();
+    } else {
+      const fill = dark ? '#1c2230' : '#fffdfa';
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = mixColor(n.color, fill, 0.42);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Colored dot on topic nodes.
+    if (type === 'topic') {
+      ctx.fillStyle = n.color;
+      ctx.beginPath();
+      ctx.arc(left + 18.5, n.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Label, wrapped to the node width.
+    ctx.font = `${spec.weight} ${spec.size}px ${FONT_STACK}`;
+    ctx.fillStyle = spec.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const innerWidth = s.w - spec.padLeft - spec.padRight;
+    const lines = wrapLines(ctx, n.text, innerWidth);
+    const lineHeight = spec.size * spec.lineHeight;
+    const centerX = left + spec.padLeft + innerWidth / 2;
+    const firstY = n.y - (lines.length - 1) * lineHeight / 2;
+    lines.forEach((text, i) => ctx.fillText(text, centerX, firstY + i * lineHeight));
+  }
+
+  function exportImage() {
+    if (!state.nodes.length) return;
+    if (editingId) finishEditing(true);
+
+    const dark = document.documentElement.dataset.theme === 'dark';
+    const pad = 56;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of state.nodes) {
+      const s = getSize(n.id);
+      minX = Math.min(minX, n.x - s.w / 2);
+      maxX = Math.max(maxX, n.x + s.w / 2);
+      minY = Math.min(minY, n.y - s.h / 2);
+      maxY = Math.max(maxY, n.y + s.h / 2);
+    }
+
+    const width = maxX - minX + pad * 2;
+    const height = maxY - minY + pad * 2;
+    const scale = Math.min(2, 8192 / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.scale(scale, scale);
+    ctx.translate(pad - minX, pad - minY);
+
+    // Paper and dot grid.
+    ctx.fillStyle = dark ? '#13161d' : '#f6f2ea';
+    ctx.fillRect(minX - pad, minY - pad, width, height);
+    ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(31, 38, 51, 0.15)';
+    for (let x = Math.ceil((minX - pad) / 24) * 24; x < maxX + pad; x += 24) {
+      for (let y = Math.ceil((minY - pad) / 24) * 24; y < maxY + pad; y += 24) {
+        ctx.beginPath();
+        ctx.arc(x, y, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Edges.
+    const byId = new Map(state.nodes.map((n) => [n.id, n]));
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = dark ? 0.82 : 0.72;
+    for (const n of state.nodes) {
+      const parent = n.parentId ? byId.get(n.parentId) : null;
+      if (!parent) continue;
+      const p = edgeCurve(parent, n);
+      ctx.strokeStyle = n.color;
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1]);
+      ctx.bezierCurveTo(p[2], p[3], p[4], p[5], p[6], p[7]);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Nodes.
+    for (const n of state.nodes) drawNodeImage(ctx, n, dark);
+
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'branch-mind-map.png';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+    announce('Image download started.');
+  }
+
+  exportBtn.addEventListener('click', exportImage);
+
   // ---------- Keyboard shortcuts ----------
 
   document.addEventListener('keydown', (event) => {
@@ -974,8 +1136,7 @@
 
   // ---------- Start ----------
 
-  const initialTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  applyTheme(initialTheme, false);
+  applyTheme(document.documentElement.dataset.theme, false);
 
   const loaded = loadState();
   state = loaded || seedState();
